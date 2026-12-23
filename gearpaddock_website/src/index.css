@@ -1,0 +1,111 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paddock-green: #02431c;
+  --color-paddock-deep: #012a12;
+  --color-paddock-mid: #0a5a2a;
+  --color-paddock-leaf: #147a3e;
+  --color-harvest-orange: #ee8420;
+  --color-harvest-deep: #d16e11;
+  --color-harvest-soft: #fff2e3;
+  --color-canvas: #f6f8f6;
+  --color-surface: #ffffff;
+  --color-surface-muted: #ecf1ed;
+  --color-hairline: #d4dfd6;
+  --color-ink: #0a1f13;
+  --color-ink-muted: #3e5347;
+  --color-ink-subtle: #64796c;
+
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    overflow-x: clip;
+  }
+
+  ::selection {
+    background-color: rgba(238, 132, 32, 0.25);
+    color: #012a12;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.precision-grid {
+  background-image: radial-gradient(rgba(2, 67, 28, 0.14) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.canopy-grid {
+  background-image: linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* Custom precision range slider for hour-meter interactive card */
+input[type="range"].gp-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].gp-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: #d4dfd6;
+}
+
+input[type="range"].gp-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 20px;
+  width: 20px;
+  border-radius: 9999px;
+  background: #ee8420;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(2, 67, 28, 0.28);
+  margin-top: -7px;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].gp-slider:hover::-webkit-slider-thumb,
+input[type="range"].gp-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.16);
+}
+
+input[type="range"].gp-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: #d4dfd6;
+}
+
+input[type="range"].gp-slider::-moz-range-thumb {
+  height: 20px;
+  width: 20px;
+  border-radius: 9999px;
+  background: #ee8420;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(2, 67, 28, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
