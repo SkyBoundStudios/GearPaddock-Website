@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { Navbar, type AppPage } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
@@ -18,49 +18,47 @@ import { GearPaddockLogo } from './components/GearPaddockLogo';
 import {
   applyBuildOverrides,
   detectUserPlatform,
-  loadBuildOverrides,
   PLATFORMS,
-  saveBuildOverrides,
   type BuildOverridesMap,
   type PlatformBuild,
   type PlatformId,
 } from './components/platformData';
 import {
-  getActiveAdminSession,
-  loadUpdatesState,
-  resetUpdatesState,
-  saveUpdatesState,
-  signOutAdminSession,
+  DEFAULT_UPDATES_STATE,
   type NextUpdateInfo,
   type PatchNoteEntry,
   type UpdatesState,
 } from './data/updatesStore';
-import {
-  deleteInstallerFile,
-  listInstallers,
-  saveInstallerFile,
-  triggerStoredDownload,
-  type StoredInstallerRecord,
-} from './data/installerVault';
-import {
-  clearUnlockedEmail,
-  getUnlockedEmail,
-  loadSubscribers,
-  registerUpdateSubscriber,
-  type UpdateSubscriber,
-} from './data/subscriberStore';
-import {
-  createSupportTicket,
-  loadSupportTickets,
-  saveSupportTickets,
-  type SupportPlatform,
-  type SupportTicket,
-  type SupportTopic,
+import type { UpdateSubscriber } from './data/subscriberStore';
+import type {
+  SupportPlatform,
+  SupportTicket,
+  SupportTopic,
 } from './data/supportStore';
+import {
+  apiAdminLogout,
+  apiClearSubscriber,
+  apiCreateSupportTicket,
+  apiDeleteInstaller,
+  apiDeletePatchNote,
+  apiDeleteSupportTicket,
+  apiListSubscribers,
+  apiListSupportTickets,
+  apiRegisterSubscriber,
+  apiResetUpdates,
+  apiSaveBuildOverrides,
+  apiSaveNextUpdate,
+  apiSavePatchNote,
+  apiToggleSupportTicket,
+  apiUploadInstaller,
+  fetchBootstrap,
+  triggerServerInstallerDownload,
+  type ServerInstallerRecord,
+} from './data/apiClient';
 
 type PendingDownloadAction =
   | { kind: 'platform'; platformId: PlatformId; build: PlatformBuild; label: string }
-  | { kind: 'stored'; file: StoredInstallerRecord; label: string };
+  | { kind: 'stored'; file: ServerInstallerRecord; label: string };
 
 function getPageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'home';
@@ -79,34 +77,55 @@ export default function App() {
     build: PlatformBuild | null;
   }>({ platformName: 'macOS', build: null });
 
-  // Persistent local patch notes, download links & admin auth session
-  const [updatesState, setUpdatesState] = useState<UpdatesState>(() => loadUpdatesState());
-  const [buildOverrides, setBuildOverrides] = useState<BuildOverridesMap>(() =>
-    loadBuildOverrides()
-  );
-  const [adminEmail, setAdminEmail] = useState<string | null>(() => getActiveAdminSession());
+  // Server-backed application state (free Express disk storage in ./data/)
+  const [updatesState, setUpdatesState] = useState<UpdatesState>(DEFAULT_UPDATES_STATE);
+  const [buildOverrides, setBuildOverrides] = useState<BuildOverridesMap>({});
+  const [installers, setInstallers] = useState<ServerInstallerRecord[]>([]);
+  const [subscribers, setSubscribers] = useState<UpdateSubscriber[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+
+  const [adminConfigured, setAdminConfigured] = useState(false);
+  const [adminEmail, setAdminEmail] = useState<string | null>(null);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
-  const [installers, setInstallers] = useState<StoredInstallerRecord[]>([]);
-  const [subscribers, setSubscribers] = useState<UpdateSubscriber[]>(() => loadSubscribers());
-  const [unlockedEmail, setUnlockedEmail] = useState<string | null>(() => getUnlockedEmail());
+
+  const [unlockedEmail, setUnlockedEmail] = useState<string | null>(null);
   const [pendingDownload, setPendingDownload] = useState<PendingDownloadAction | null>(null);
-  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(() =>
-    loadSupportTickets()
-  );
+
+  const loadAdminCollections = useCallback(async () => {
+    try {
+      const [subs, tickets] = await Promise.all([
+        apiListSubscribers(),
+        apiListSupportTickets(),
+      ]);
+      setSubscribers(subs);
+      setSupportTickets(tickets);
+    } catch {
+      // Ignore if session expired
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
-    listInstallers()
-      .then((items) => {
-        if (active) setInstallers(items);
+    fetchBootstrap()
+      .then((data) => {
+        if (!active) return;
+        setUpdatesState(data.updates);
+        setBuildOverrides(data.buildOverrides);
+        setInstallers(data.installers);
+        setAdminConfigured(data.admin.configured);
+        setAdminEmail(data.admin.email);
+        setUnlockedEmail(data.subscriberEmail);
+        if (data.admin.email) {
+          void loadAdminCollections();
+        }
       })
       .catch(() => {
-        // IndexedDB may be unavailable in restricted contexts
+        // Fallback keeps defaults visible until server responds
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadAdminCollections]);
 
   const mergedPlatforms = useMemo(
     () => applyBuildOverrides(PLATFORMS, buildOverrides),
@@ -168,7 +187,7 @@ export default function App() {
       setActiveDownload({ platformName: spec.name, build: action.build });
       setModalOpen(true);
     } else {
-      triggerStoredDownload(action.file);
+      triggerServerInstallerDownload(action.file);
     }
   };
 
@@ -190,7 +209,7 @@ export default function App() {
     });
   };
 
-  const handleDownloadStoredFile = (file: StoredInstallerRecord) => {
+  const handleDownloadStoredFile = (file: ServerInstallerRecord) => {
     requestGatedDownload({
       kind: 'stored',
       file,
@@ -198,21 +217,24 @@ export default function App() {
     });
   };
 
-  const handleRegisterSubscriber = (
+  const handleRegisterSubscriber = async (
     email: string,
     source: UpdateSubscriber['source']
   ) => {
-    const res = registerUpdateSubscriber(email, source);
+    const res = await apiRegisterSubscriber(email, source);
     setUnlockedEmail(res.email);
-    setSubscribers(res.subscribers);
+    if (adminEmail) {
+      const subs = await apiListSubscribers();
+      setSubscribers(subs);
+    }
   };
 
   const handleResetUnlockedEmail = () => {
-    clearUnlockedEmail();
+    void apiClearSubscriber();
     setUnlockedEmail(null);
   };
 
-  const handleCreateSupportTicket = (input: {
+  const handleCreateSupportTicket = async (input: {
     name: string;
     email: string;
     topic: SupportTopic;
@@ -220,52 +242,41 @@ export default function App() {
     version: string;
     message: string;
   }) => {
-    const ticket = createSupportTicket(input);
-    setSupportTickets((prev) => {
-      const next = [ticket, ...prev];
-      saveSupportTickets(next);
-      return next;
-    });
+    const ticket = await apiCreateSupportTicket(input);
+    if (adminEmail) {
+      setSupportTickets((prev) => [ticket, ...prev]);
+    }
     return ticket;
   };
 
   const handleToggleTicketStatus = (id: string) => {
-    setSupportTickets((prev) => {
-      const next = prev.map((t) =>
-        t.id === id
-          ? { ...t, status: t.status === 'open' ? ('resolved' as const) : ('open' as const) }
-          : t
-      );
-      saveSupportTickets(next);
-      return next;
+    void apiToggleSupportTicket(id).then((updated) => {
+      setSupportTickets((prev) => prev.map((t) => (t.id === id ? updated : t)));
     });
   };
 
   const handleDeleteTicket = (id: string) => {
-    setSupportTickets((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      saveSupportTickets(next);
-      return next;
+    void apiDeleteSupportTicket(id).then(() => {
+      setSupportTickets((prev) => prev.filter((t) => t.id !== id));
     });
   };
 
   const handleSaveBuildOverrides = (next: BuildOverridesMap) => {
-    setBuildOverrides(next);
-    saveBuildOverrides(next);
+    void apiSaveBuildOverrides(next).then((saved) => setBuildOverrides(saved));
   };
 
   const handleUploadInstallers = async (files: FileList | File[]) => {
     const fileArray = Array.from(files);
-    const added: StoredInstallerRecord[] = [];
+    const added: ServerInstallerRecord[] = [];
     for (const file of fileArray) {
-      const saved = await saveInstallerFile(file);
+      const saved = await apiUploadInstaller(file);
       added.push(saved);
     }
     setInstallers((prev) => [...added, ...prev]);
   };
 
   const handleDeleteInstaller = async (id: string) => {
-    await deleteInstallerFile(id);
+    await apiDeleteInstaller(id);
     setInstallers((prev) => prev.filter((item) => item.id !== id));
   };
 
@@ -274,47 +285,33 @@ export default function App() {
     handleStartDownload(detectedSpec.id, detectedSpec.builds[0]);
   };
 
-  const updateAndPersist = (nextState: UpdatesState) => {
-    setUpdatesState(nextState);
-    saveUpdatesState(nextState);
-  };
-
   const handleSaveNextUpdate = (nextUpdate: NextUpdateInfo) => {
-    updateAndPersist({
-      ...updatesState,
-      nextUpdate,
-      lastUpdated: new Date().toISOString().slice(0, 10),
-    });
+    void apiSaveNextUpdate(nextUpdate).then((updates) => setUpdatesState(updates));
   };
 
   const handleSavePatchNote = (entry: PatchNoteEntry) => {
-    const exists = updatesState.patchNotes.some((n) => n.id === entry.id);
-    const patchNotes = exists
-      ? updatesState.patchNotes.map((n) => (n.id === entry.id ? entry : n))
-      : [entry, ...updatesState.patchNotes];
-    updateAndPersist({
-      ...updatesState,
-      patchNotes,
-      lastUpdated: new Date().toISOString().slice(0, 10),
-    });
+    void apiSavePatchNote(entry).then((updates) => setUpdatesState(updates));
   };
 
   const handleDeletePatchNote = (id: string) => {
-    updateAndPersist({
-      ...updatesState,
-      patchNotes: updatesState.patchNotes.filter((n) => n.id !== id),
-      lastUpdated: new Date().toISOString().slice(0, 10),
-    });
+    void apiDeletePatchNote(id).then((updates) => setUpdatesState(updates));
   };
 
   const handleResetDefaults = () => {
-    const restored = resetUpdatesState();
-    setUpdatesState(restored);
+    void apiResetUpdates().then((updates) => setUpdatesState(updates));
+  };
+
+  const handleAuthenticatedAdmin = (email: string) => {
+    setAdminConfigured(true);
+    setAdminEmail(email);
+    void loadAdminCollections();
   };
 
   const handleSignOutAdmin = () => {
-    signOutAdminSession();
+    void apiAdminLogout();
     setAdminEmail(null);
+    setSubscribers([]);
+    setSupportTickets([]);
   };
 
   return (
@@ -397,7 +394,9 @@ export default function App() {
               <ReleaseNotes
                 patchNotes={updatesState.patchNotes}
                 unlockedEmail={unlockedEmail}
-                onRegisterEmail={handleRegisterSubscriber}
+                onRegisterEmail={(email, source) => {
+                  void handleRegisterSubscriber(email, source);
+                }}
                 onOpenUpdates={navigateUpdates}
               />
             </>
@@ -415,7 +414,10 @@ export default function App() {
               <GearPaddockLogo variant="full" className="h-6" blendOnLight={false} />
             </button>
 
-            <nav aria-label="Footer" className="flex flex-wrap items-center gap-6 text-sm text-white/80">
+            <nav
+              aria-label="Footer"
+              className="flex flex-wrap items-center gap-6 text-sm text-white/80"
+            >
               <button
                 type="button"
                 onClick={() => navigateHome('snapshots')}
@@ -486,19 +488,21 @@ export default function App() {
           targetLabel={pendingDownload?.label ?? 'GearPaddock'}
           onClose={() => setPendingDownload(null)}
           onSubmitEmail={(email) => {
-            handleRegisterSubscriber(email, 'download_gate');
             const action = pendingDownload;
             setPendingDownload(null);
-            if (action) {
-              executeDownloadAction(action);
-            }
+            void handleRegisterSubscriber(email, 'download_gate').then(() => {
+              if (action) {
+                executeDownloadAction(action);
+              }
+            });
           }}
         />
 
         <AdminAuthModal
           isOpen={adminModalOpen}
+          adminConfigured={adminConfigured}
           onClose={() => setAdminModalOpen(false)}
-          onAuthenticated={(email) => setAdminEmail(email)}
+          onAuthenticated={handleAuthenticatedAdmin}
         />
       </div>
     </MotionConfig>
